@@ -13,7 +13,8 @@ export function resolveVariables<TokenType>(
 
     inProgress.add(name);
     const original = rules.get(name)!;
-    const inlined = original.replaceVariables(resolveInline);
+    // clone so that the shared environment node is never mutated while its definition is inlined
+    const inlined = original.replaceVariables(resolveInline).clone();
     inProgress.delete(name);
 
     inlined.clearTokenType();
@@ -25,7 +26,7 @@ export function resolveVariables<TokenType>(
 
   const result = new Map<string, RegexNode<TokenType>>();
   for (const [name, node] of rules) {
-    const inlined = node.replaceVariables(resolveInline);
+    const inlined = node.replaceVariables(resolveInline).clone();
     const tokenType = node.getTokenType();
     const transformer = node.getTransformer();
     if (tokenType !== null) inlined.setTokenType(tokenType);

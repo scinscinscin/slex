@@ -1,5 +1,4 @@
 export interface NFAState {
-  id: number;
   transitions: NFATransition[];
   epsilon: NFAState[];
   acceptRules: string[];
@@ -20,14 +19,8 @@ export interface NFAOptions {
   caseInsensitive: boolean;
 }
 
-let nextStateId = 0;
-
 export function createNFAState(acceptRules: string[] = []): NFAState {
-  return { id: nextStateId++, transitions: [], epsilon: [], acceptRules };
-}
-
-export function resetNFAStateId(): void {
-  nextStateId = 0;
+  return { transitions: [], epsilon: [], acceptRules };
 }
 
 export function epsilonClosure(states: Set<NFAState>): Set<NFAState> {
@@ -43,18 +36,6 @@ export function epsilonClosure(states: Set<NFAState>): Set<NFAState> {
     }
   }
   return closure;
-}
-
-export function move(states: Set<NFAState>, ch: string): Set<NFAState> {
-  const result = new Set<NFAState>();
-  for (const state of states) {
-    for (const transition of state.transitions) {
-      if (transition.test(ch)) {
-        result.add(transition.target);
-      }
-    }
-  }
-  return result;
 }
 
 export function collectTransitionKeys(states: Set<NFAState>): Map<string, (ch: string) => boolean> {

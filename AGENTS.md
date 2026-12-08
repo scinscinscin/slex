@@ -4,14 +4,26 @@ TypeScript lexer generator library (`@scinorandex/slex`). Lexer rules are writte
 
 ## Commands
 
-- `yarn build` — typecheck + compile `src/` to `dist/` (tsc via `tsconfig.build.json`). This is the main verification command.
-- `yarn watch` — build in watch mode.
-- Verify changes with `yarn build` plus running the examples.
-- Run examples with `tsx` (not part of the build): `tsx examples/basic.ts`, `tsx examples/sql.ts`.
+- `yarn build` — typecheck + compile `src/` to `dist/` (tsc via `tsconfig.build.json`).
+- `yarn tc` — typecheck only.
+- `yarn test` — vitest suite; includes differential tests that assert the tree engine and the compiled DFA engine agree.
+- `yarn bench` — benchmark comparing both engines.
+- Verify changes with `yarn tc`, `yarn test`, and the examples: `tsx examples/basic.ts`, `tsx examples/sql.ts` (each prints "Results are equivalent" when both engines agree).
 
 ## Layout
 
-- `src/index.ts` — public API only: `Slex` (rule generator), `RegexEngine` (scanner), `Token`, `ColumnAndRow`, `TokenResult`.
-- `src/internal.ts` — DSL tokenization (`RegexLexer`), parsing (`RegexParser`), and matching node classes (`RegexNode` hierarchy). Internal despite living in `src/`.
+- `src/index.ts` — public API: `Slex` (rule generator), `RegexEngine`, `DFAEngine`, `CompiledLexer`, `Token`, `ColumnAndRow`, `TokenResult`.
+- `src/internal.ts` — DSL tokenization (`RegexLexer`), parsing (`RegexParser`), and matching node classes (`RegexNode` hierarchy), including the node helpers `isNullable`, `isSingleCharacterPattern`, `validate`, and `clone`.
+- `src/nfa.ts` — Thompson construction helpers and ε-closure.
+- `src/dfa.ts` — subset construction plus lazily created union states for characters that satisfy several transitions at once.
+- `src/resolve.ts` — inlines variable definitions, cloning nodes so that compiling never mutates the rule environment.
+- `src/PositionTracker.ts` — precomputed line offsets for logarithmic line/column lookup.
 - `src/utils/Character.ts` — Unicode character class checks.
+- `test/` — vitest suites; `test/fuzz.test.ts` generates random lexers and compares both engines.
+- `bench/bench.ts` — benchmark script.
 - `examples/` — runnable demo lexers (LoL-flavored language, SQL keywords).
+
+## Invariants
+
+- Rules that emit tokens may not be nullable (rejected by `addRule`); negation only applies to single-character patterns.
+- Neither `compile()` nor `generate()` may mutate the nodes stored in `Slex.environment`.

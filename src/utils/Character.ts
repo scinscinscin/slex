@@ -1,4 +1,4 @@
-type Checker = (ch: string, caseSensitive: boolean) => boolean;
+type Checker = (ch: string) => boolean;
 
 export const initializeCharacter = (options: { whitespace?: string[] }) => {
   const whitespace = options.whitespace || [" ", "\t", "\n", "\r"];
@@ -6,7 +6,7 @@ export const initializeCharacter = (options: { whitespace?: string[] }) => {
   return {
     isDigit: (ch) => ch >= "0" && ch <= "9",
     isAlphabetic: (ch) => /^\p{L}+$/u.test(ch),
-    isAlphabeticUppercase: (ch, negated) => (negated ? /^\p{L}+$/u.test(ch) : /^\p{Lu}+$/u.test(ch)),
+    isAlphabeticUppercase: (ch) => /^\p{Lu}+$/u.test(ch),
     isAlphabeticLowercase: (ch) => /^\p{Ll}+$/u.test(ch),
     isControl: (ch) => /^\p{Cc}+$/u.test(ch),
     isSymbolic: (ch) => /^\p{P}+$/u.test(ch) || /^\p{S}+$/u.test(ch),

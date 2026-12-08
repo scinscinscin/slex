@@ -21,6 +21,21 @@ export class RegexEngineParsingResult {
 export type StringTransformer = (input: string) => string;
 export type RegexNodeModifiers = { negated: boolean; caseInsensitive: boolean };
 
+/**
+ * Case insensitive matching means a character matches when it, or either of
+ * its case variants, satisfies the test. Lowercasing only the input would
+ * reject uppercase ranges like [A-Z] for lowercase characters, and would make
+ * case sensitive intrinsics like __uppercase_letter never match at all.
+ */
+function testCaseFolded(test: (ch: string) => boolean, ch: string): boolean {
+  if (test(ch)) return true;
+  const lower = ch.toLowerCase();
+  if (lower !== ch && lower.length === 1 && test(lower)) return true;
+  const upper = ch.toUpperCase();
+  if (upper !== ch && upper.length === 1 && test(upper)) return true;
+  return false;
+}
+
 export abstract class RegexNode<TokenType> {
   private emit: TokenType | null = null;
   private transformer: StringTransformer | null = null;
@@ -42,6 +57,9 @@ export abstract class RegexNode<TokenType> {
   }
 
   public abstract toString(): String;
+
+  /** Returns a structural copy of this node. The copy does not carry token type or transformer metadata. */
+  public abstract clone(): RegexNode<TokenType>;
 
   public abstract getMatches(
     restString: string,
@@ -66,6 +84,26 @@ export abstract class RegexNode<TokenType> {
   public replaceVariables(_replacer: (name: string) => RegexNode<TokenType>): RegexNode<TokenType> {
     return this;
   }
+
+  /** True when the pattern can match the empty string without consuming any input. */
+  public isNullable(_environment: Map<string, RegexNode<TokenType>>, _visiting: Set<string> = new Set()): boolean {
+    return false;
+  }
+
+  /** True when the pattern only ever consumes exactly one character. */
+  public isSingleCharacterPattern(
+    _environment: Map<string, RegexNode<TokenType>>,
+    _visiting: Set<string> = new Set()
+  ): boolean {
+    return false;
+  }
+
+  /** Walks the tree and rejects invalid combinations, such as negating multi-character patterns. */
+  public validate(
+    _environment: Map<string, RegexNode<TokenType>>,
+    _strict: boolean,
+    _visiting: Set<string> = new Set()
+  ): void {}
 }
 
 class RegexConcatenationNode<TokenType> extends RegexNode<TokenType> {
@@ -79,6 +117,10 @@ class RegexConcatenationNode<TokenType> extends RegexNode<TokenType> {
       ret += this.nodes[i].toString();
     }
     return ret;
+  }
+
+  public clone(): RegexNode<TokenType> {
+    return new RegexConcatenationNode(this.nodes.map((node) => node.clone()));
   }
 
   public getMatches(
@@ -116,6 +158,18 @@ class RegexConcatenationNode<TokenType> extends RegexNode<TokenType> {
     if (newNodes.length > 1) return new RegexConcatenationNode(newNodes);
     return newNodes[0];
   }
+
+  public isNullable(environment: Map<string, RegexNode<TokenType>>, visiting: Set<string> = new Set()): boolean {
+    return this.nodes.every((node) => node.isNullable(environment, visiting));
+  }
+
+  public validate(
+    environment: Map<string, RegexNode<TokenType>>,
+    strict: boolean,
+    visiting: Set<string> = new Set()
+  ): void {
+    for (const node of this.nodes) node.validate(environment, strict, visiting);
+  }
 }
 
 class RegexEitherNode<TokenType> extends RegexNode<TokenType> {
@@ -133,6 +187,10 @@ class RegexEitherNode<TokenType> extends RegexNode<TokenType> {
       if (i != this.nodes.length - 1) ret += "|";
     }
     return ret;
+  }
+
+  public clone(): RegexNode<TokenType> {
+    return new RegexEitherNode(this.nodes.map((node) => node.clone()));
   }
 
   public getMatches(
@@ -160,6 +218,18 @@ class RegexEitherNode<TokenType> extends RegexNode<TokenType> {
     const newNodes = this.nodes.map((n) => n.replaceVariables(replacer));
     return new RegexEitherNode(newNodes);
   }
+
+  public isNullable(environment: Map<string, RegexNode<TokenType>>, visiting: Set<string> = new Set()): boolean {
+    return this.nodes.some((node) => node.isNullable(environment, visiting));
+  }
+
+  public validate(
+    environment: Map<string, RegexNode<TokenType>>,
+    strict: boolean,
+    visiting: Set<string> = new Set()
+  ): void {
+    for (const node of this.nodes) node.validate(environment, strict, visiting);
+  }
 }
 
 class RegexLiteralNode<TokenType> extends RegexNode<TokenType> {
@@ -171,7 +241,10 @@ class RegexLiteralNode<TokenType> extends RegexNode<TokenType> {
     return "" + this.ch;
   }
 
-  // TODO: modify this code to handle case insensitive literals and whatnot
+  public clone(): RegexNode<TokenType> {
+    return new RegexLiteralNode(this.ch);
+  }
+
   public getMatches(
     restString: string,
     environment: Map<string, RegexNode<TokenType>>,
@@ -219,12 +292,19 @@ class RegexLiteralNode<TokenType> extends RegexNode<TokenType> {
     }
     return (ch: string) => ch === this.ch;
   }
+
+  public isSingleCharacterPattern(
+    _environment: Map<string, RegexNode<TokenType>>,
+    _visiting: Set<string> = new Set()
+  ): boolean {
+    return true;
+  }
 }
 
 export class RegexIntrinsicNode<TokenType> extends RegexNode<TokenType> {
   public constructor(
     public readonly intrinsicName: string,
-    public readonly calculator: (ch: string, negated: boolean) => boolean
+    public readonly calculator: (ch: string) => boolean
   ) {
     super();
   }
@@ -233,22 +313,22 @@ export class RegexIntrinsicNode<TokenType> extends RegexNode<TokenType> {
     return "<" + this.intrinsicName + ">";
   }
 
+  public clone(): RegexNode<TokenType> {
+    return new RegexIntrinsicNode(this.intrinsicName, this.calculator);
+  }
+
   public getMatches(
     restString: string,
     environment: Map<string, RegexNode<TokenType>>,
     modifiers: RegexNodeModifiers
   ): string[] {
-    const matches: string[] = [];
+    if (restString.length === 0) return [];
 
-    let ch = restString.charAt(0);
-    if (modifiers.caseInsensitive) ch = ch.toLowerCase();
+    const ch = restString.charAt(0);
+    const result = modifiers.caseInsensitive ? testCaseFolded(this.calculator, ch) : this.calculator(ch);
 
-    const result = this.calculator(ch, modifiers.negated);
-
-    if (modifiers.negated === false && result) matches.push(ch);
-    else if (modifiers.negated === true && !result) matches.push(ch);
-
-    return matches;
+    if (modifiers.negated ? !result : result) return [ch];
+    return [];
   }
 
   public toNFA(options: NFAOptions): NFAFragment {
@@ -257,13 +337,13 @@ export class RegexIntrinsicNode<TokenType> extends RegexNode<TokenType> {
     if (options.caseInsensitive) {
       start.transitions.push({
         key: "ci:intrinsic:" + this.intrinsicName,
-        test: (ch: string) => this.calculator(ch.toLowerCase(), false),
+        test: (ch: string) => testCaseFolded(this.calculator, ch),
         target: accept,
       });
     } else {
       start.transitions.push({
         key: "intrinsic:" + this.intrinsicName,
-        test: (ch: string) => this.calculator(ch, false),
+        test: (ch: string) => this.calculator(ch),
         target: accept,
       });
     }
@@ -272,9 +352,16 @@ export class RegexIntrinsicNode<TokenType> extends RegexNode<TokenType> {
 
   public getCharacterTest(options: NFAOptions): (ch: string) => boolean {
     if (options.caseInsensitive) {
-      return (ch: string) => this.calculator(ch.toLowerCase(), false);
+      return (ch: string) => testCaseFolded(this.calculator, ch);
     }
-    return (ch: string) => this.calculator(ch, false);
+    return (ch: string) => this.calculator(ch);
+  }
+
+  public isSingleCharacterPattern(
+    _environment: Map<string, RegexNode<TokenType>>,
+    _visiting: Set<string> = new Set()
+  ): boolean {
+    return true;
   }
 }
 
@@ -288,6 +375,10 @@ class RegexVariableNode<TokenType> extends RegexNode<TokenType> {
 
   public toString(): string {
     return "<" + this.variableName + ">";
+  }
+
+  public clone(): RegexNode<TokenType> {
+    return new RegexVariableNode(this.variableName);
   }
 
   public getMatches(
@@ -307,6 +398,53 @@ class RegexVariableNode<TokenType> extends RegexNode<TokenType> {
 
   public replaceVariables(replacer: (name: string) => RegexNode<TokenType>): RegexNode<TokenType> {
     return replacer(this.variableName);
+  }
+
+  public isNullable(environment: Map<string, RegexNode<TokenType>>, visiting: Set<string> = new Set()): boolean {
+    if (visiting.has(this.variableName)) return false;
+    const target = environment.get(this.variableName);
+    if (target === undefined) return false;
+
+    visiting.add(this.variableName);
+    const result = target.isNullable(environment, visiting);
+    visiting.delete(this.variableName);
+    return result;
+  }
+
+  public isSingleCharacterPattern(
+    environment: Map<string, RegexNode<TokenType>>,
+    visiting: Set<string> = new Set()
+  ): boolean {
+    // unknown or circular references are validated strictly later, so assume they are valid here
+    if (visiting.has(this.variableName)) return true;
+    const target = environment.get(this.variableName);
+    if (target === undefined) return true;
+
+    visiting.add(this.variableName);
+    const result = target.isSingleCharacterPattern(environment, visiting);
+    visiting.delete(this.variableName);
+    return result;
+  }
+
+  public validate(
+    environment: Map<string, RegexNode<TokenType>>,
+    strict: boolean,
+    visiting: Set<string> = new Set()
+  ): void {
+    const target = environment.get(this.variableName);
+    if (target === undefined) {
+      if (strict) throw new Error("Unknown variable reference: '" + this.variableName + "'");
+      return;
+    }
+
+    if (visiting.has(this.variableName)) {
+      if (strict) throw new Error("Circular reference detected involving rule: '" + this.variableName + "'");
+      return;
+    }
+
+    visiting.add(this.variableName);
+    target.validate(environment, strict, visiting);
+    visiting.delete(this.variableName);
   }
 }
 
@@ -345,6 +483,10 @@ class RegexCharClassNode<TokenType> extends RegexNode<TokenType> {
     return "[" + this.content + "]";
   }
 
+  public clone(): RegexNode<TokenType> {
+    return new RegexCharClassNode(this.content);
+  }
+
   public getMatches(
     restString: string,
     _environment: Map<string, RegexNode<TokenType>>,
@@ -352,10 +494,10 @@ class RegexCharClassNode<TokenType> extends RegexNode<TokenType> {
   ): string[] {
     if (restString.length === 0) return [];
     const ch = restString.charAt(0);
-    const testCh = modifiers.caseInsensitive ? ch.toLowerCase() : ch;
+    const result = modifiers.caseInsensitive ? testCaseFolded((c) => this.test(c), ch) : this.test(ch);
     const matches: string[] = [];
-    if (modifiers.negated === false && this.test(testCh)) matches.push(ch);
-    else if (modifiers.negated === true && !this.test(testCh)) matches.push(ch);
+    if (modifiers.negated === false && result) matches.push(ch);
+    else if (modifiers.negated === true && !result) matches.push(ch);
     return matches;
   }
 
@@ -365,7 +507,7 @@ class RegexCharClassNode<TokenType> extends RegexNode<TokenType> {
     if (options.caseInsensitive) {
       start.transitions.push({
         key: "ci:class:" + this.content,
-        test: (ch: string) => this.test(ch.toLowerCase()),
+        test: (ch: string) => testCaseFolded((c) => this.test(c), ch),
         target: accept,
       });
     } else {
@@ -380,9 +522,16 @@ class RegexCharClassNode<TokenType> extends RegexNode<TokenType> {
 
   public getCharacterTest(options: NFAOptions): (ch: string) => boolean {
     if (options.caseInsensitive) {
-      return (ch: string) => this.test(ch.toLowerCase());
+      return (ch: string) => testCaseFolded((c) => this.test(c), ch);
     }
     return (ch: string) => this.test(ch);
+  }
+
+  public isSingleCharacterPattern(
+    _environment: Map<string, RegexNode<TokenType>>,
+    _visiting: Set<string> = new Set()
+  ): boolean {
+    return true;
   }
 }
 
@@ -425,6 +574,10 @@ class RegexGroupingNode<TokenType> extends RegexNode<TokenType> {
     );
   }
 
+  public clone(): RegexNode<TokenType> {
+    return new RegexGroupingNode(this.internalNode.clone(), this.modifier);
+  }
+
   public _getMatches(
     restString: string,
     environment: Map<string, RegexNode<TokenType>>,
@@ -439,10 +592,8 @@ class RegexGroupingNode<TokenType> extends RegexNode<TokenType> {
       )
         initialMatches.push("");
       return initialMatches;
-    } else if (this.modifier === RegexGroupingNodeModifiers.NONE)
-      return initialMatches;
-    else if (this.modifier === RegexGroupingNodeModifiers.OPTIONAL)
-      return [...initialMatches, ""];
+    } else if (this.modifier === RegexGroupingNodeModifiers.NONE) return initialMatches;
+    else if (this.modifier === RegexGroupingNodeModifiers.OPTIONAL) return [...initialMatches, ""];
 
     // accumulate every length the group can match so that surrounding
     // concatenations can try shorter matches if the longest one leaves
@@ -554,6 +705,46 @@ class RegexGroupingNode<TokenType> extends RegexNode<TokenType> {
     const newInternal = this.internalNode.replaceVariables(replacer);
     return new RegexGroupingNode(newInternal, this.modifier);
   }
+
+  public isNullable(environment: Map<string, RegexNode<TokenType>>, visiting: Set<string> = new Set()): boolean {
+    if (
+      this.modifier === RegexGroupingNodeModifiers.NONE_OR_MORE ||
+      this.modifier === RegexGroupingNodeModifiers.OPTIONAL
+    ) {
+      return true;
+    }
+    return this.internalNode.isNullable(environment, visiting);
+  }
+
+  public isSingleCharacterPattern(
+    environment: Map<string, RegexNode<TokenType>>,
+    visiting: Set<string> = new Set()
+  ): boolean {
+    if (
+      this.modifier === RegexGroupingNodeModifiers.NONE_OR_MORE ||
+      this.modifier === RegexGroupingNodeModifiers.ONE_OR_MORE ||
+      this.modifier === RegexGroupingNodeModifiers.OPTIONAL
+    ) {
+      return false;
+    }
+    return this.internalNode.isSingleCharacterPattern(environment, visiting);
+  }
+
+  public validate(
+    environment: Map<string, RegexNode<TokenType>>,
+    strict: boolean,
+    visiting: Set<string> = new Set()
+  ): void {
+    if (
+      this.modifier === RegexGroupingNodeModifiers.NEGATION &&
+      !this.internalNode.isSingleCharacterPattern(environment, visiting)
+    ) {
+      throw new Error(
+        "Negation '!' can only be applied to single-character patterns. Got: " + this.internalNode.toString()
+      );
+    }
+    this.internalNode.validate(environment, strict, visiting);
+  }
 }
 
 export class RegexParser<TokenType> {
@@ -565,6 +756,8 @@ export class RegexParser<TokenType> {
   }
 
   parse(): RegexNode<TokenType> {
+    if (this.tokens.length === 0) throw new Error("Cannot parse an empty regular expression");
+
     // parse starting from the top
     const first: RegexNode<TokenType> = this.parseConcatenation();
     const possibles: RegexNode<TokenType>[] = [first];
@@ -601,6 +794,7 @@ export class RegexParser<TokenType> {
 
   parseTerminal(): RegexNode<TokenType> {
     const currentToken = this.tokens[this.currentTokenIndex];
+    if (currentToken === undefined) throw new Error("Unexpected end of regular expression");
 
     switch (currentToken.type) {
       case RegexTokenType.LPAREN: {
@@ -654,6 +848,7 @@ export class RegexParser<TokenType> {
 
   expect(type: RegexTokenType) {
     const currentToken: RegexToken = this.tokens[this.currentTokenIndex];
+    if (currentToken === undefined) throw new Error("Unexpected end of regular expression");
 
     if (currentToken.type === type) {
       this.currentTokenIndex++;
@@ -772,15 +967,9 @@ export class RegexLexer {
         }
       } else if (Character.isWhitespace(currentCharacter)) this.index++;
       else {
-        console.log(
-          "Was not able to handle ch: " +
-            currentCharacter +
-            " at index: " +
-            this.index +
-            " in expression: " +
-            this.expression
+        throw new Error(
+          `Was not able to handle ch: ${currentCharacter} at index: ${this.index} in expression: "${this.expression}"`
         );
-        this.index++;
       }
     }
 

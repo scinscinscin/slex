@@ -63,7 +63,7 @@ describe("DFA differential tests", () => {
 
   it("matches star quantifier", () => {
     const rules: RuleSpec[] = [
-      ["a_star", "(a)*"],
+      ["a_star", "a(a)*"],
       ["b", "b"],
     ];
     expect(lexWithDFA(rules, "aaab")).toEqual(lex(rules, "aaab"));
@@ -88,6 +88,16 @@ describe("DFA differential tests", () => {
   it("matches case insensitive", () => {
     const rules: RuleSpec[] = [["hello_ci", "(hello)^"]];
     expect(lexWithDFA(rules, "HeLLo")).toEqual(lex(rules, "HeLLo"));
+  });
+
+  it("matches case insensitive character class ranges", () => {
+    const rules: RuleSpec[] = [["ci_range", "([A-Z])^"]];
+    expect(lexWithDFA(rules, "aBcD")).toEqual(lex(rules, "aBcD"));
+  });
+
+  it("matches case insensitive intrinsic classes", () => {
+    const rules: RuleSpec[] = [["ci_upper", "(${__uppercase_letter})^"]];
+    expect(lexWithDFA(rules, "aAbB")).toEqual(lex(rules, "aAbB"));
   });
 
   it("matches intrinsics", () => {
@@ -170,10 +180,10 @@ describe("DFA differential tests", () => {
 
   it("matches star of alternation", () => {
     const rules: RuleSpec[] = [
-      ["ab_star", "((a)|(b))*"],
+      ["ab_star", "x((a)|(b))*"],
       ["c", "c"],
     ];
-    expect(lexWithDFA(rules, "ababc")).toEqual(lex(rules, "ababc"));
+    expect(lexWithDFA(rules, "xababc")).toEqual(lex(rules, "xababc"));
   });
 
   it("matches negation of intrinsic", () => {
@@ -211,8 +221,8 @@ describe("DFA differential tests", () => {
 
   it("matches optional of alternation", () => {
     const rules: RuleSpec[] = [
-      ["x_or_y_optional", "((x)|(y))?"],
-      ["z", "z"],
+      ["x_or_y_optional", "((x)|(y))?z"],
+      ["w", "w"],
     ];
     expect(lexWithDFA(rules, "xz")).toEqual(lex(rules, "xz"));
     expect(lexWithDFA(rules, "yz")).toEqual(lex(rules, "yz"));
@@ -273,5 +283,55 @@ describe("DFA differential tests", () => {
     if (result.success) {
       expect(result.token.lexeme).toBe("a");
     }
+  });
+});
+
+describe("DFA regression tests", () => {
+  it("matches the longest token when two character classes overlap", () => {
+    const rules: RuleSpec[] = [
+      ["ab", "[ab]"],
+      ["ac", "[a]c"],
+    ];
+    const { treeTokens, dfaTokens } = lexFull(rules, "ac");
+    expect(dfaTokens).toEqual(treeTokens);
+    expect(dfaTokens).toEqual([
+      { type: "MATCH", lexeme: "ac" },
+      { type: "EOF", lexeme: "" },
+    ]);
+  });
+
+  it("matches the longest token when a class overlaps a literal", () => {
+    const rules: RuleSpec[] = [
+      ["digit", "[0-9]"],
+      ["digit_then_a", "[0]a"],
+    ];
+    const { treeTokens, dfaTokens } = lexFull(rules, "0a");
+    expect(dfaTokens).toEqual(treeTokens);
+    expect(dfaTokens[0]).toEqual({ type: "MATCH", lexeme: "0a" });
+  });
+
+  it("treats negated intrinsics the same in both engines", () => {
+    const rules: RuleSpec[] = [["not_upper", "(${__uppercase_letter})!"]];
+    const { treeTokens, dfaTokens } = lexFull(rules, "aA");
+    expect(dfaTokens).toEqual(treeTokens);
+  });
+
+  it("preserves the original lexeme for case insensitive intrinsics", () => {
+    const rules: RuleSpec[] = [["letter_ci", "(${__letter})^"]];
+    const { treeTokens, dfaTokens } = lexFull(rules, "A");
+    expect(treeTokens).toEqual([
+      { type: "MATCH", lexeme: "A" },
+      { type: "EOF", lexeme: "" },
+    ]);
+    expect(dfaTokens).toEqual(treeTokens);
+  });
+
+  it("does not let negated intrinsics match at the end of the input", () => {
+    const rules: RuleSpec[] = [
+      ["a_then_not_upper", "a(${__uppercase_letter})!"],
+      ["a", "a"],
+    ];
+    const { treeTokens, dfaTokens } = lexFull(rules, "a");
+    expect(dfaTokens).toEqual(treeTokens);
   });
 });

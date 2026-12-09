@@ -57,7 +57,20 @@ describe("regex syntax: negation", () => {
 
 describe("regex syntax: case insensitivity", () => {
   it("matches the group regardless of case", () => {
-    expect(lex([["ci", "(((s)|e)^)*"]], `SE se Se sE`)).toEqual(["MATCH", "MATCH", "MATCH", "MATCH", "EOF"]);
+    expect(lex([["ci", "(((s)|e)^)+"]], `SE se Se sE`)).toEqual(["MATCH", "MATCH", "MATCH", "MATCH", "EOF"]);
+  });
+
+  it("matches an uppercase character class range against lowercase input", () => {
+    expect(lex([["ci_range", "([A-Z])^"]], `aB`)).toEqual(["MATCH", "MATCH", "EOF"]);
+  });
+
+  it("matches a lowercase character class range against uppercase input", () => {
+    expect(lex([["ci_range", "([a-z])^"]], `aA`)).toEqual(["MATCH", "MATCH", "EOF"]);
+  });
+
+  it("matches case variants of intrinsic character classes", () => {
+    expect(lex([["ci_upper", "(${__uppercase_letter})^"]], `aA`)).toEqual(["MATCH", "MATCH", "EOF"]);
+    expect(lex([["ci_lower", "(${__lowercase_letter})^"]], `aA`)).toEqual(["MATCH", "MATCH", "EOF"]);
   });
 });
 

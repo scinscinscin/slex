@@ -26,5 +26,5 @@
     "types": ["node"]
   },
   "exclude": ["node_modules"],
-  "include": ["./src/**/*.ts", "./examples/**/*.ts"]
+  "include": ["./src/**/*.ts", "./examples/**/*.ts", "./test/**/*.ts", "./bench/**/*.ts"]
 }

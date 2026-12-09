@@ -1,13 +1,33 @@
 {
   "name": "@scinorandex/slex",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "No fuss lexer generator",
   "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "require": "./dist/index.js",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "watch": "tsc -p tsconfig.build.json -w",
-    "tc": "tsc -p tsconfig.build.json --noEmit",
-    "test": "vitest run"
+    "tc": "tsc -p tsconfig.json --noEmit",
+    "tc::build": "tsc -p tsconfig.build.json --noEmit",
+    "typescript": "tsc --version",
+    "test": "vitest run",
+    "bench": "tsx bench/bench.ts"
   },
   "repository": {
     "type": "git",
@@ -23,6 +43,7 @@
   "devDependencies": {
     "@types/node": "^26.6.4",
     "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
     "vite": "^8.3.2",
     "vitest": "^5.0.3"
   },

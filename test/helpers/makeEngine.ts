@@ -31,16 +31,6 @@ export function lex(rules: RuleSpec[], input: string): string[] {
   return names;
 }
 
-export function tryLex(rules: RuleSpec[], input: string): TokenResult<TokenType, {}>[] {
-  const lexer = makeEngine(rules).generate(input, () => ({}));
-  const names: TokenResult<TokenType, {}>[] = [];
-  while (lexer.hasNextToken()) {
-    const token = lexer.tryGetNextToken();
-    names.push(token);
-  }
-  return names;
-}
-
 export function tryFirstToken(rules: RuleSpec[], input: string): TokenResult<TokenType, {}> {
   return makeEngine(rules)
     .generate(input, () => ({}))

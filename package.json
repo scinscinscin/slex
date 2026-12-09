@@ -23,7 +23,9 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "watch": "tsc -p tsconfig.build.json -w",
-    "tc": "tsc -p tsconfig.build.json --noEmit",
+    "tc": "tsc -p tsconfig.json --noEmit",
+    "tc::build": "tsc -p tsconfig.build.json --noEmit",
+    "typescript": "tsc --version",
     "test": "vitest run",
     "bench": "tsx bench/bench.ts"
   },
@@ -41,6 +43,7 @@
   "devDependencies": {
     "@types/node": "^26.6.4",
     "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
     "vite": "^8.3.2",
     "vitest": "^5.0.3"
   },

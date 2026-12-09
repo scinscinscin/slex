@@ -101,6 +101,29 @@ Slex contains built-in unicode character classes to match frequently used sets o
  - `__word` - matches letters, digits, and `_`
  - `__whitespace` - matches the whitespace characters configured in `SlexOptions.whitespaceCharacters`
 
+## Lexing from a Stream
+
+`generate()` also accepts an async iterable of string chunks, such as an `fs.ReadStream`:
+
+```ts
+import { createReadStream } from "node:fs";
+
+const engine = lexerGenerator.compile().generate(
+  createReadStream("input.txt", { encoding: "utf8" }),
+  () => ({})
+);
+
+for await (const token of engine) {
+  console.log(TokenType[token.type] + ". Lexeme: " + token.lexeme + ". Line: " + token.line);
+}
+```
+
+The stream must be read in string mode (`{ encoding: "utf8" }`) so Node reassembles multi-byte characters that are split across chunk boundaries; byte chunks are rejected with an explanatory error.
+
+- The compiled engine streams with bounded memory: each token is emitted as soon as no rule can match longer, pulling only the input it needs.
+- The tree engine cannot know whether a rule could still match longer against input it has not seen, so it buffers the whole stream before emitting the first token. Prefer `compile()` for large files.
+- `StreamEngine` is forward-only: there is no peek or reset. The async iterator yields the EOF token once and then completes; `tryNext()` keeps returning the EOF token afterwards, mirroring the synchronous engines.
+
 ## API Reference
 
 ### `Slex<TokenType, Metadata>` class
@@ -128,13 +151,14 @@ Slex contains built-in unicode character classes to match frequently used sets o
    -  `options.caseInsensitive` - when true, each keyword is wrapped in a case insensitive group.
  - `addCharacterClass(name: string, predicate: (ch: string) => boolean): void`
    -  Registers a custom character class that can be referenced as `${name}` in any pattern and negated like a built-in class.
--  `generate(input: string, metadataGenerator: () => Metadata): RegexEngine`
-   -  `input: string` - the input to be scanned
+-  `generate(input, metadataGenerator)` - creates a scanning engine for `input`.
+   -  `input: string` - the input to be scanned, producing a `RegexEngine`
+   -  `input: AsyncIterable<string>` - chunks pulled lazily (e.g. an `fs.ReadStream` read in `"utf8"` mode), producing a `StreamEngine`; see [Lexing from a Stream](#lexing-from-a-stream)
    -  `metadataGenerator: () => Metadata` - a function which generates the metadata for the emitted token
 -  `compile(): CompiledLexer<TokenType, Metadata>`
    -  Compiles the regular expressions into a single detemrinistic finite automation (DFA)
    -  DFA compilation offers a 60-90% performance improvement over the regular backtracking engine at the cost of initial compilation time.
-   -  The returned object has a `generate(input: string, metadataGenerator: () => Metadata): DFAEngine` method which can be used similarly to `Slex<TokenType, Metadata>`.
+   -  The returned object has a `generate(input, metadataGenerator)` method with the same string/stream overloads, producing a `DFAEngine` or a `StreamEngine`.
 
 ---
 
@@ -166,6 +190,18 @@ export type TokenResult<TokenType, Metadata> =
   | { success: true; token: Token<TokenType, Metadata> }
   | { success: false; reason: string; line: number; column: number };
 ```
+
+---
+
+### `StreamEngine<TokenType, Metadata>` class
+
+Scans an async iterable of string chunks (such as an `fs.ReadStream`), created by passing a stream to `generate()` instead of a string. It is forward-only: there is no peek or reset. See [Lexing from a Stream](#lexing-from-a-stream).
+
+**Methods**
+
+- `tryNext(): Promise<TokenResult<TokenType, Metadata>>` - returns the next token as a `TokenResult`, pulling chunks from the source as needed. Once the stream has ended it keeps returning the EOF token, mirroring `tryGetNextToken`.
+- `next(): Promise<IteratorResult<Token<TokenType, Metadata>>>` - the async-iterator step; throws an Error if the scanner failed to match a token, like `getNextToken`.
+- `[Symbol.asyncIterator]()` - allows reading tokens with `for await (const token of engine)`; yields the EOF token once, then completes.
 
 ## Realistic Examples
 

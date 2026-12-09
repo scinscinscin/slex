@@ -1,17 +1,12 @@
 import { ColumnAndRow } from "./ColumnAndRow";
-import {
-  RegexEngineParsingResult,
-  RegexIntrinsicNode,
-  RegexLexer,
-  RegexNode,
-  RegexParser,
-  StringTransformer,
-} from "./internal";
+import { RegexIntrinsicNode, RegexLexer, RegexNode, RegexParser, StringTransformer } from "./internal";
 import { Token } from "./Token";
 import { initializeCharacter } from "./utils/Character";
-import { DFA, DFAState, buildDFA, dfaTransition } from "./dfa";
-import { PositionTracker } from "./PositionTracker";
+import { DFA, DFAState, bestRuleFor, buildDFA, dfaTransition } from "./dfa";
 import { resolveVariables } from "./resolve";
+import { BaseEngine, EngineMatch, longestRuleMatch } from "./engine";
+import { StreamEngine } from "./stream";
+import type { StreamMatcher, StreamSource } from "./stream";
 
 export interface SlexOptions<TokenType> {
   EOF_TYPE: TokenType;
@@ -133,11 +128,26 @@ export class Slex<TokenType, Metadata> {
     this.environment.set(name, new RegexIntrinsicNode<TokenType>(name, predicate));
   }
 
-  /** Creates the tree engine for `input`. Rules added after this call are not part of the engine. */
-  public generate(input: string, metadataGenerator: () => Metadata): RegexEngine<TokenType, Metadata> {
+  /**
+   * Creates the tree engine for `input`. Rules added after this call are not
+   * part of the engine. Passing an async iterable of string chunks (such as an
+   * `fs.ReadStream` read in `"utf8"` mode) creates a {@link StreamEngine}
+   * instead; see its documentation for the buffering trade-offs.
+   */
+  public generate(input: string, metadataGenerator: () => Metadata): RegexEngine<TokenType, Metadata>;
+  public generate(input: StreamSource, metadataGenerator: () => Metadata): StreamEngine<TokenType, Metadata>;
+  public generate(
+    input: string | StreamSource,
+    metadataGenerator: () => Metadata
+  ): RegexEngine<TokenType, Metadata> | StreamEngine<TokenType, Metadata> {
     this.validateRules();
+
     // snapshot the environment so rules added later cannot affect this engine
-    return new RegexEngine<TokenType, Metadata>(this.options, new Map(this.environment), metadataGenerator, input);
+    const environment = new Map(this.environment);
+
+    if (typeof input === "string")
+      return new RegexEngine<TokenType, Metadata>(this.options, environment, metadataGenerator, input);
+    return new StreamEngine<TokenType, Metadata>(this.options, metadataGenerator, input, { kind: "tree", environment });
   }
 
   private validateRules() {
@@ -200,172 +210,23 @@ export type TokenResult<TokenType, Metadata> =
   | { success: false; reason: string; line: number; column: number };
 
 /** Scans an input by matching every rule at each position. Prefer the compiled engine for large inputs. */
-export class RegexEngine<TokenType, Metadata> {
-  currentCharacterIndex: number = 0;
-  startCharacterIndex: number = 0;
-  Character: ReturnType<typeof initializeCharacter>;
-  private readonly positions: PositionTracker;
-
+export class RegexEngine<TokenType, Metadata> extends BaseEngine<TokenType, Metadata> {
   public constructor(
-    public readonly options: SlexOptions<TokenType>,
+    options: SlexOptions<TokenType>,
     public readonly environment: Map<string, RegexNode<TokenType>>,
-    public readonly metadataGenerator: () => Metadata,
-    public readonly input: string
+    metadataGenerator: () => Metadata,
+    input: string
   ) {
-    this.Character = initializeCharacter({ whitespace: this.options.whitespaceCharacters });
-    this.positions = new PositionTracker(input);
+    super(options, metadataGenerator, input);
   }
 
-  private peek(): string {
-    return this.currentCharacterIndex >= this.input.length ? "\0" : this.input.charAt(this.currentCharacterIndex);
-  }
-
-  // skips over every piece of whitespace
-  private ignoreWhitespace() {
-    while (this.currentCharacterIndex < this.input.length && this.Character.isWhitespace(this.peek())) {
-      this.currentCharacterIndex++;
-    }
-  }
-
-  public peekNextToken() {
-    const result = this.tryPeekNextToken();
-    if (result.success === false) throw new Error(result.reason);
-    return result.token;
-  }
-
-  public tryPeekNextToken() {
-    const save = this.currentCharacterIndex;
-    const save2 = this.hasReturnedEOFToken;
-
-    const response = this.tryGetNextToken();
-
-    this.currentCharacterIndex = save;
-    this.hasReturnedEOFToken = save2;
-
-    return response;
-  }
-
-  public getNextToken(): Token<TokenType, Metadata> {
-    const result = this.tryGetNextToken();
-    if (result.success === false) throw new Error(result.reason);
-    return result.token;
-  }
-
-  public tryGetNextToken(): TokenResult<TokenType, Metadata> {
-    let ret: TokenResult<TokenType, Metadata> | null = null;
-
-    do this.ignoreWhitespace();
-    while ((ret = this.tryGetNextNonSkippedToken()) === null);
-
-    return ret;
-  }
-
-  private tryGetNextNonSkippedToken() {
-    let ret: TokenResult<TokenType, Metadata> | null = null;
-
-    while ((ret = this._tryGetNextToken())) {
-      if (ret.success === false) return ret;
-      else if (this.options.ignoreTokens === undefined) return ret;
-      else if (this.options.ignoreTokens.includes(ret.token.type)) return null;
-      else break;
-    }
-
-    return ret;
-  }
-
-  private _tryGetNextToken(): TokenResult<TokenType, Metadata> {
-    this.startCharacterIndex = this.currentCharacterIndex;
-
-    if (this.currentCharacterIndex >= this.input.length) {
-      const metadata = this.metadataGenerator();
-      const position = this.positions.calculate(this.startCharacterIndex);
-
-      this.hasReturnedEOFToken = true;
-      return { success: true, token: new Token(this.options.EOF_TYPE, "", position, metadata) };
-    }
-
-    let ret = new RegexEngineParsingResult(false, "", null);
-    let retNode: RegexNode<TokenType> | null = null;
-
-    for (const [ruleName, attemptNode] of this.environment.entries()) {
-      if (attemptNode.getTokenType() === null) continue;
-
-      const matches: string[] = attemptNode.getMatches(
-        this.input.substring(this.currentCharacterIndex),
-        this.environment,
-        { caseInsensitive: false, negated: false }
-      );
-
-      if (matches.length > 0) {
-        let longest = "";
-
-        for (const match of matches) if (match.length > longest.length) longest = match;
-        if (
-          !ret.success ||
-          ret.lexeme.length < longest.length ||
-          (ret.lexeme.length === longest.length &&
-            retNode != null &&
-            this.options.isHigherPrecedence?.({ current: retNode.getTokenType()!, next: attemptNode.getTokenType()! }))
-        ) {
-          ret = new RegexEngineParsingResult(true, longest, ruleName);
-          retNode = attemptNode;
-        }
-      }
-    }
-
-    if (retNode != null && retNode.getTokenType() != null) {
-      this.currentCharacterIndex += ret.lexeme.length;
-
-      const transformer = retNode.getTransformer();
-      const lexeme = transformer != null ? transformer(ret.lexeme) : ret.lexeme;
-
-      const returnedToken = new Token<TokenType, Metadata>(
-        retNode.getTokenType()!,
-        lexeme,
-        this.positions.calculate(this.startCharacterIndex),
-        this.metadataGenerator()
-      );
-
-      return { success: true, token: returnedToken };
-    }
-
-    const nextChar = this.input.charAt(this.startCharacterIndex);
-    const position = this.positions.calculate(this.startCharacterIndex);
-
-    this.currentCharacterIndex++;
-    return {
-      success: false,
-      line: position.getActualRow(),
-      column: position.getActualColumn(),
-      reason:
-        "Unexpected character '" +
-        nextChar +
-        "' at Line: " +
-        position.getActualRow() +
-        ", Column: " +
-        position.getActualColumn(),
-    };
-  }
-
-  private hasReturnedEOFToken = false;
-  public hasNextToken(): boolean {
-    return this.hasReturnedEOFToken == false;
-  }
-
-  public getAllTokens(): Token<TokenType, Metadata>[] {
-    const tokens: Token<TokenType, Metadata>[] = [];
-    while (this.hasNextToken()) tokens.push(this.getNextToken());
-    return tokens;
-  }
-
-  public reset(): void {
-    this.currentCharacterIndex = 0;
-    this.startCharacterIndex = 0;
-    this.hasReturnedEOFToken = false;
-  }
-
-  public *[Symbol.iterator](): Iterator<Token<TokenType, Metadata>> {
-    while (this.hasNextToken()) yield this.getNextToken();
+  /** Tries every emitting rule at the current position and keeps the longest match. */
+  protected matchAtPosition(): EngineMatch<TokenType> | null {
+    return longestRuleMatch(
+      this.input.substring(this.currentCharacterIndex),
+      this.environment,
+      this.options.isHigherPrecedence
+    );
   }
 }
 
@@ -378,104 +239,52 @@ export class CompiledLexer<TokenType, Metadata> {
     private readonly ruleOrder: string[]
   ) {}
 
-  public generate(input: string, metadataGenerator: () => Metadata): DFAEngine<TokenType, Metadata> {
-    return new DFAEngine<TokenType, Metadata>(
-      this.options,
-      this.dfa,
-      this.ruleMetadata,
-      this.ruleOrder,
-      metadataGenerator,
-      input
-    );
+  /**
+   * Scans `input` with the compiled DFA. Passing an async iterable of string
+   * chunks (such as an `fs.ReadStream` read in `"utf8"` mode) creates a
+   * {@link StreamEngine} that streams with bounded memory.
+   */
+  public generate(input: string, metadataGenerator: () => Metadata): DFAEngine<TokenType, Metadata>;
+  public generate(input: StreamSource, metadataGenerator: () => Metadata): StreamEngine<TokenType, Metadata>;
+  public generate(
+    input: string | StreamSource,
+    metadataGenerator: () => Metadata
+  ): DFAEngine<TokenType, Metadata> | StreamEngine<TokenType, Metadata> {
+    if (typeof input === "string") {
+      return new DFAEngine<TokenType, Metadata>(
+        this.options,
+        this.dfa,
+        this.ruleMetadata,
+        this.ruleOrder,
+        metadataGenerator,
+        input
+      );
+    }
+
+    return new StreamEngine<TokenType, Metadata>(this.options, metadataGenerator, input, {
+      kind: "dfa",
+      dfa: this.dfa,
+      ruleMetadata: this.ruleMetadata,
+      ruleOrder: this.ruleOrder,
+    });
   }
 }
 
 /** Scans an input using a compiled DFA. Created by `CompiledLexer.generate`. */
-export class DFAEngine<TokenType, Metadata> {
-  currentCharacterIndex: number = 0;
-  startCharacterIndex: number = 0;
-  Character: ReturnType<typeof initializeCharacter>;
-  private readonly positions: PositionTracker;
-
+export class DFAEngine<TokenType, Metadata> extends BaseEngine<TokenType, Metadata> {
   public constructor(
-    public readonly options: SlexOptions<TokenType>,
+    options: SlexOptions<TokenType>,
     private readonly dfa: DFA,
     private readonly ruleMetadata: Map<string, { tokenType: TokenType; transformer: StringTransformer | null }>,
     private readonly ruleOrder: string[],
-    public readonly metadataGenerator: () => Metadata,
-    public readonly input: string
+    metadataGenerator: () => Metadata,
+    input: string
   ) {
-    this.Character = initializeCharacter({ whitespace: this.options.whitespaceCharacters });
-    this.positions = new PositionTracker(input);
+    super(options, metadataGenerator, input);
   }
 
-  private peek(): string {
-    return this.currentCharacterIndex >= this.input.length ? "\0" : this.input.charAt(this.currentCharacterIndex);
-  }
-
-  private ignoreWhitespace() {
-    while (this.currentCharacterIndex < this.input.length && this.Character.isWhitespace(this.peek())) {
-      this.currentCharacterIndex++;
-    }
-  }
-
-  public peekNextToken() {
-    const result = this.tryPeekNextToken();
-    if (result.success === false) throw new Error(result.reason);
-    return result.token;
-  }
-
-  public tryPeekNextToken() {
-    const save = this.currentCharacterIndex;
-    const save2 = this.hasReturnedEOFToken;
-
-    const response = this.tryGetNextToken();
-
-    this.currentCharacterIndex = save;
-    this.hasReturnedEOFToken = save2;
-
-    return response;
-  }
-
-  public getNextToken(): Token<TokenType, Metadata> {
-    const result = this.tryGetNextToken();
-    if (result.success === false) throw new Error(result.reason);
-    return result.token;
-  }
-
-  public tryGetNextToken(): TokenResult<TokenType, Metadata> {
-    let ret: TokenResult<TokenType, Metadata> | null = null;
-
-    do this.ignoreWhitespace();
-    while ((ret = this.tryGetNextNonSkippedToken()) === null);
-
-    return ret;
-  }
-
-  private tryGetNextNonSkippedToken() {
-    let ret: TokenResult<TokenType, Metadata> | null = null;
-
-    while ((ret = this._tryGetNextToken())) {
-      if (ret.success === false) return ret;
-      else if (this.options.ignoreTokens === undefined) return ret;
-      else if (this.options.ignoreTokens.includes(ret.token.type)) return null;
-      else break;
-    }
-
-    return ret;
-  }
-
-  private _tryGetNextToken(): TokenResult<TokenType, Metadata> {
-    this.startCharacterIndex = this.currentCharacterIndex;
-
-    if (this.currentCharacterIndex >= this.input.length) {
-      const metadata = this.metadataGenerator();
-      const position = this.positions.calculate(this.startCharacterIndex);
-
-      this.hasReturnedEOFToken = true;
-      return { success: true, token: new Token(this.options.EOF_TYPE, "", position, metadata) };
-    }
-
+  /** Walks the DFA from the current position and keeps the longest accepting match. */
+  protected matchAtPosition(): EngineMatch<TokenType> | null {
     let bestMatchLength = 0;
     let bestMatchRule: string | null = null;
     let currentState = this.dfa.start;
@@ -497,85 +306,17 @@ export class DFAEngine<TokenType, Metadata> {
       }
     }
 
-    if (bestMatchRule !== null && bestMatchLength > 0) {
-      this.currentCharacterIndex += bestMatchLength;
+    if (bestMatchRule === null || bestMatchLength === 0) return null;
 
-      const meta = this.ruleMetadata.get(bestMatchRule)!;
-      const rawLexeme = this.input.substring(this.startCharacterIndex, this.startCharacterIndex + bestMatchLength);
-      const lexeme = meta.transformer !== null ? meta.transformer(rawLexeme) : rawLexeme;
-
-      const returnedToken = new Token<TokenType, Metadata>(
-        meta.tokenType,
-        lexeme,
-        this.positions.calculate(this.startCharacterIndex),
-        this.metadataGenerator()
-      );
-
-      return { success: true, token: returnedToken };
-    }
-
-    const nextChar = this.input.charAt(this.startCharacterIndex);
-    const position = this.positions.calculate(this.startCharacterIndex);
-
-    this.currentCharacterIndex++;
-    return {
-      success: false,
-      line: position.getActualRow(),
-      column: position.getActualColumn(),
-      reason:
-        "Unexpected character '" +
-        nextChar +
-        "' at Line: " +
-        position.getActualRow() +
-        ", Column: " +
-        position.getActualColumn(),
-    };
+    const meta = this.ruleMetadata.get(bestMatchRule)!;
+    return { length: bestMatchLength, tokenType: meta.tokenType, transformer: meta.transformer };
   }
 
   private selectBestRule(state: DFAState): string {
-    if (state.bestRule === undefined) state.bestRule = this.computeBestRule(state.acceptRules);
-    return state.bestRule;
-  }
-
-  private computeBestRule(acceptRules: Map<string, number>): string {
-    let bestRule: string | null = null;
-
-    for (const rule of this.ruleOrder) {
-      if (!acceptRules.has(rule)) continue;
-
-      if (bestRule === null) {
-        bestRule = rule;
-        continue;
-      } else {
-        const current = this.ruleMetadata.get(bestRule)!.tokenType;
-        const next = this.ruleMetadata.get(rule)!.tokenType;
-        if (this.options.isHigherPrecedence?.({ current, next })) bestRule = rule;
-      }
-    }
-
-    return bestRule!;
-  }
-
-  private hasReturnedEOFToken = false;
-  public hasNextToken(): boolean {
-    return this.hasReturnedEOFToken == false;
-  }
-
-  public getAllTokens(): Token<TokenType, Metadata>[] {
-    const tokens: Token<TokenType, Metadata>[] = [];
-    while (this.hasNextToken()) tokens.push(this.getNextToken());
-    return tokens;
-  }
-
-  public reset(): void {
-    this.currentCharacterIndex = 0;
-    this.startCharacterIndex = 0;
-    this.hasReturnedEOFToken = false;
-  }
-
-  public *[Symbol.iterator](): Iterator<Token<TokenType, Metadata>> {
-    while (this.hasNextToken()) yield this.getNextToken();
+    return bestRuleFor(state, this.ruleOrder, this.ruleMetadata, this.options.isHigherPrecedence);
   }
 }
 
 export { Token, ColumnAndRow };
+export { StreamEngine };
+export type { StreamMatcher, StreamSource };

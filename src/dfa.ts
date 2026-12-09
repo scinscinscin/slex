@@ -168,6 +168,37 @@ export function unionDFAStates(dfa: DFA, indices: number[]): number {
   return index;
 }
 
+/**
+ * Chooses which accepting rule wins for a DFA state, honoring rule order and
+ * the optional precedence callback. The result is memoized on the state.
+ */
+export function bestRuleFor<TokenType>(
+  state: DFAState,
+  ruleOrder: string[],
+  ruleMetadata: Map<string, { tokenType: TokenType }>,
+  isHigherPrecedence?: (options: { current: TokenType; next: TokenType }) => boolean
+): string {
+  if (state.bestRule !== undefined) return state.bestRule;
+
+  let bestRule: string | null = null;
+
+  for (const rule of ruleOrder) {
+    if (!state.acceptRules.has(rule)) continue;
+
+    if (bestRule === null) {
+      bestRule = rule;
+      continue;
+    } else {
+      const current = ruleMetadata.get(bestRule)!.tokenType;
+      const next = ruleMetadata.get(rule)!.tokenType;
+      if (isHigherPrecedence?.({ current, next })) bestRule = rule;
+    }
+  }
+
+  state.bestRule = bestRule!;
+  return bestRule!;
+}
+
 export function dfaTransition(dfa: DFA, stateIndex: number, ch: string): number | null {
   const state = dfa.states[stateIndex];
   let single: number | null = null;

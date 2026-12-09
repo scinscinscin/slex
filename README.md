@@ -23,7 +23,6 @@ type Metadata = {};
 const lexerGenerator = new Slex<TokenType, Metadata>({
   EOF_TYPE: TokenType.EOF,
 });
-```
 
 lexerGenerator.addRule("plus", "$+", TokenType.PLUS);
 lexerGenerator.addRule("minus", "$-", TokenType.MINUS);

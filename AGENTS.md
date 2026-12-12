@@ -12,9 +12,9 @@ TypeScript lexer generator library (`@scinorandex/slex`). Lexer rules are writte
 
 ## Layout
 
-- `src/index.ts` — public API: `Slex` (rule generator), `RegexEngine`, `DFAEngine`, `CompiledLexer`, `Token`, `ColumnAndRow`, `TokenResult`.
+- `src/index.ts` — public API: `Slex` (rule generator), `RegexEngine`, `DFAEngine`, `CompiledLexer`, `Token`, `ColumnAndRow`, `TokenResult`, `CommonEngine` / `AsyncCommonEngine` (engine contracts).
 - `src/engine.ts` — `BaseEngine`, the scanning machinery shared by both engines (whitespace skipping, ignore tokens, EOF, peeking, error reporting); subclasses only implement `matchAtPosition`.
-- `src/stream.ts` — `StreamEngine`: async scanning over `AsyncIterable<string>` sources (e.g. `fs.ReadStream`). DFA mode streams with bounded memory; tree mode buffers the whole source. Shares `longestRuleMatch`/`bestRuleFor` with the sync engines.
+- `src/stream.ts` — `StreamEngine`: async scanning over `AsyncIterable<string>` sources (e.g. `fs.ReadStream`), implementing `AsyncCommonEngine` (the async counterpart of `CommonEngine`, without `reset()`). DFA mode streams with bounded memory; tree mode buffers the whole source. Shares `longestRuleMatch`/`bestRuleFor` with the sync engines.
 - `src/internal.ts` — DSL tokenization (`RegexLexer`), parsing (`RegexParser`), and matching node classes (`RegexNode` hierarchy), including the node helpers `isNullable`, `isSingleCharacterPattern`, `validate`, and `clone`.
 - `src/nfa.ts` — Thompson construction helpers and ε-closure.
 - `src/dfa.ts` — subset construction plus lazily created union states for characters that satisfy several transitions at once.
@@ -30,3 +30,4 @@ TypeScript lexer generator library (`@scinorandex/slex`). Lexer rules are writte
 - Rules that emit tokens may not be nullable (rejected by `addRule`); negation only applies to single-character patterns.
 - Neither `compile()` nor `generate()` may mutate the nodes stored in `Slex.environment`.
 - Stream engines finalize a match only on a dead DFA transition or end of source. Tree-mode streaming buffers the whole source because incremental finality cannot be decided without automaton state.
+- `StreamEngine` peeking restores cursor/line/EOF state and must never discard buffered text below the saved cursor (`peekFloor`), or the restored cursor points outside the buffer.

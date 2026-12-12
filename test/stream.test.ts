@@ -291,3 +291,102 @@ describe("stream engines", () => {
     }
   });
 });
+
+describe("stream engine async contract", () => {
+  it("peek returns the same token the next scan returns, repeatedly", async () => {
+    const generator = makeGenerator();
+    const engine = generator.compile().generate(chunked("ab+cd", 1), () => ({}));
+
+    for (let i = 0; i < 3; i++) {
+      const peeked = await engine.tryPeekNextToken();
+      const scanned = await engine.tryGetNextToken();
+      expect(peeked, `iteration ${i}`).toEqual(scanned);
+    }
+  });
+
+  it("peek keeps buffered text intact when chunks arrive mid-token", async () => {
+    const generator = makeGenerator();
+    // whitespace arrives in an earlier chunk than the token it precedes: without
+    // the peek floor, trimming during the peek would discard text the restored
+    // cursor still needs
+    const engines = [
+      generator.generate(asyncFrom(["  ", "ab"]), () => ({})),
+      generator.compile().generate(asyncFrom(["  ", "ab"]), () => ({})),
+    ];
+
+    for (const engine of engines) {
+      const peeked = await engine.tryPeekNextToken();
+      expect(peeked.success && peeked.token.lexeme).toBe("ab");
+
+      const scanned = await engine.tryGetNextToken();
+      expect(scanned.success && scanned.token.lexeme).toBe("ab");
+    }
+  });
+
+  it("peeking across a chunk boundary does not consume the lookahead", async () => {
+    const generator = makeGenerator();
+    const engine = generator.compile().generate(asyncFrom(["ab", "+cd"]), () => ({}));
+
+    // the DFA needs "+" to prove "ab" is final; the peek must leave it buffered
+    const peeked = await engine.tryPeekNextToken();
+    expect(peeked.success && peeked.token.lexeme).toBe("ab");
+
+    const scanned = await engine.tryGetNextToken();
+    expect(scanned.success && scanned.token.lexeme).toBe("ab");
+
+    const plus = await engine.tryGetNextToken();
+    expect(plus.success && plus.token.type).toBe(Type.PLUS);
+  });
+
+  it("getNextToken throws on lexer errors", async () => {
+    const generator = makeGenerator();
+    const engine = generator.generate(chunked("#ab", 1), () => ({}));
+
+    await expect(engine.getNextToken()).rejects.toThrow(/Unexpected character '#'/);
+  });
+
+  it("peekNextToken throws on lexer errors and leaves the scan position alone", async () => {
+    const generator = makeGenerator();
+    const engine = generator.compile().generate(chunked("#ab", 1), () => ({}));
+
+    await expect(engine.peekNextToken()).rejects.toThrow(/Unexpected character '#'/);
+    await expect(engine.tryGetNextToken()).resolves.toMatchObject({
+      success: false,
+      reason: expect.stringContaining("Unexpected character '#'"),
+    });
+  });
+
+  it("hasNextToken tracks EOF like the synchronous engines", async () => {
+    const generator = makeGenerator();
+    const engine = generator.compile().generate(chunked("ab", 1), () => ({}));
+
+    expect(await engine.hasNextToken()).toBe(true);
+    expect((await engine.getNextToken()).type).toBe(Type.WORD);
+    expect(await engine.hasNextToken()).toBe(true);
+    expect((await engine.getNextToken()).type).toBe(Type.EOF);
+    expect(await engine.hasNextToken()).toBe(false);
+  });
+
+  it("peeking at EOF does not advance the EOF state", async () => {
+    const generator = makeGenerator();
+    const engine = generator.compile().generate(chunked("", 4), () => ({}));
+
+    const peeked = await engine.tryPeekNextToken();
+    expect(peeked.success && peeked.token.type).toBe(Type.EOF);
+    expect(await engine.hasNextToken()).toBe(true);
+
+    expect((await engine.getNextToken()).type).toBe(Type.EOF);
+    expect(await engine.hasNextToken()).toBe(false);
+  });
+
+  it("getAllTokens collects every token including EOF, then nothing", async () => {
+    const generator = makeGenerator();
+    const engine = generator.compile().generate(chunked("ab+cd", 1), () => ({}));
+
+    const tokens = await engine.getAllTokens();
+    expect(tokens.map((token) => token.type)).toEqual([Type.WORD, Type.PLUS, Type.WORD, Type.EOF]);
+
+    // mirrors BaseEngine.getAllTokens: a second call finds nothing left
+    expect(await engine.getAllTokens()).toEqual([]);
+  });
+});

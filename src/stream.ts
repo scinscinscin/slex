@@ -1,4 +1,4 @@
-import type { SlexOptions, TokenResult } from "./index";
+import type { AsyncCommonEngine, SlexOptions, TokenResult } from "./index";
 import { DFA, dfaTransition, bestRuleFor } from "./dfa";
 import { EngineMatch, longestRuleMatch } from "./engine";
 import type { RegexNode, StringTransformer } from "./internal";
@@ -35,12 +35,19 @@ type ScanResult<TokenType, Metadata> =
  * (DFA matching). Chunks are pulled lazily from the source, and a token is
  * emitted as soon as no rule can match longer.
  *
- * The engine is forward-only: there is no peek or reset. The async iterator
- * yields the EOF token once and then completes; {@link StreamEngine.tryNext}
- * keeps returning the EOF token once the stream has ended, mirroring the
- * synchronous engines.
+ * The engine is forward-only in the source: chunks are consumed once and the
+ * source cannot be rewound, so there is no `reset()`. Peeking is supported —
+ * a peeked scan may pull additional chunks into the buffer, but the cursor is
+ * restored afterwards. The async iterator yields the EOF token once and then
+ * completes; {@link StreamEngine.tryGetNextToken} keeps returning the EOF
+ * token once the stream has ended, mirroring the synchronous engines.
+ *
+ * This class implements {@link AsyncCommonEngine}, the asynchronous
+ * counterpart of `CommonEngine`, rather than `CommonEngine` itself: that
+ * contract is synchronous, while producing or peeking a token here requires
+ * awaiting more input from the source.
  */
-export class StreamEngine<TokenType, Metadata> {
+export class StreamEngine<TokenType, Metadata> implements AsyncCommonEngine<TokenType, Metadata> {
   public readonly Character: ReturnType<typeof initializeCharacter>;
 
   private sourceIterator: AsyncIterator<string> | undefined;
@@ -55,6 +62,10 @@ export class StreamEngine<TokenType, Metadata> {
   private closed = false;
   /** True once the async iterator has yielded the EOF token. */
   private eofYielded = false;
+  /** True once a non-peeked scan has produced the EOF token. */
+  private hasReturnedEOFToken = false;
+  /** While peeking, the buffer must not discard committed text below this global index. */
+  private peekFloor: number | null = null;
   /** 0-based row of the cursor and the global index its line started at. */
   private line = 0;
   private lineStart = 0;
@@ -70,10 +81,70 @@ export class StreamEngine<TokenType, Metadata> {
 
   /**
    * Scans the next token without throwing on lexer errors. Once the stream has
-   * ended, every call returns the EOF token, mirroring `tryGetNextToken`.
+   * ended, every call returns the EOF token, mirroring the synchronous engines.
    */
-  public async tryNext(): Promise<TokenResult<TokenType, Metadata>> {
+  public async tryGetNextToken(): Promise<TokenResult<TokenType, Metadata>> {
     return this.scanNext();
+  }
+
+  /** Alias of {@link StreamEngine.tryGetNextToken}. */
+  public async tryNext(): Promise<TokenResult<TokenType, Metadata>> {
+    return this.tryGetNextToken();
+  }
+
+  /** Scans the next token, throwing on lexer errors like the synchronous engines. */
+  public async getNextToken(): Promise<Token<TokenType, Metadata>> {
+    const result = await this.tryGetNextToken();
+    if (result.success === false) throw new Error(result.reason);
+    return result.token;
+  }
+
+  /**
+   * Scans the next token without consuming it. The scan may pull additional
+   * chunks from the source and they stay buffered, but the cursor, line
+   * tracker, and EOF flag are restored afterwards, so the next
+   * {@link StreamEngine.tryGetNextToken} returns the same token.
+   */
+  public async tryPeekNextToken(): Promise<TokenResult<TokenType, Metadata>> {
+    const saveCursor = this.cursor;
+    const saveLine = this.line;
+    const saveLineStart = this.lineStart;
+    const saveEOF = this.hasReturnedEOFToken;
+
+    // keep prefix trimming during the peek from moving bufferBase past the restored cursor
+    this.peekFloor = saveCursor;
+    try {
+      return await this.scanNext();
+    } finally {
+      this.cursor = saveCursor;
+      this.line = saveLine;
+      this.lineStart = saveLineStart;
+      this.hasReturnedEOFToken = saveEOF;
+      this.peekFloor = null;
+    }
+  }
+
+  /** Peeks at the next token, throwing on lexer errors like the synchronous engines. */
+  public async peekNextToken(): Promise<Token<TokenType, Metadata>> {
+    const result = await this.tryPeekNextToken();
+    if (result.success === false) throw new Error(result.reason);
+    return result.token;
+  }
+
+  /** False once an EOF token has been produced, mirroring the synchronous engines. */
+  public async hasNextToken(): Promise<boolean> {
+    return this.hasReturnedEOFToken === false;
+  }
+
+  /** Collects every token including the EOF token, mirroring the synchronous engines. */
+  public async getAllTokens(): Promise<Token<TokenType, Metadata>[]> {
+    const tokens: Token<TokenType, Metadata>[] = [];
+    while (await this.hasNextToken()) {
+      const result = await this.tryGetNextToken();
+      if (result.success === false) throw new Error(result.reason);
+      tokens.push(result.token);
+    }
+    return tokens;
   }
 
   /**
@@ -178,6 +249,7 @@ export class StreamEngine<TokenType, Metadata> {
   }
 
   private makeEofResult(): ScanResult<TokenType, Metadata> {
+    this.hasReturnedEOFToken = true;
     const metadata = this.metadataGenerator();
     const position = new ColumnAndRow(this.line, this.cursor - this.lineStart);
     return { success: true, token: new Token(this.options.EOF_TYPE, "", position, metadata), isEof: true };
@@ -227,9 +299,11 @@ export class StreamEngine<TokenType, Metadata> {
       );
     }
 
-    if (this.cursor > this.bufferBase) {
-      this.buffer = this.buffer.substring(this.cursor - this.bufferBase);
-      this.bufferBase = this.cursor;
+    // while peeking, never discard below the cursor the state will be restored to
+    const discardTo = this.peekFloor ?? this.cursor;
+    if (discardTo > this.bufferBase) {
+      this.buffer = this.buffer.substring(discardTo - this.bufferBase);
+      this.bufferBase = discardTo;
     }
     this.buffer += value;
     return true;

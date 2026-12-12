@@ -1,4 +1,4 @@
-import type { SlexOptions, TokenResult } from "./index";
+import type { CommonEngine, SlexOptions, TokenResult } from "./index";
 import type { RegexNode, StringTransformer } from "./internal";
 import { PositionTracker } from "./PositionTracker";
 import { Token } from "./Token";
@@ -62,7 +62,7 @@ export function longestRuleMatch<TokenType>(
  * error reporting. Subclasses only implement {@link BaseEngine.matchAtPosition}
  * for the actual pattern matching.
  */
-export abstract class BaseEngine<TokenType, Metadata> {
+export abstract class BaseEngine<TokenType, Metadata> implements CommonEngine<TokenType, Metadata> {
   currentCharacterIndex: number = 0;
   startCharacterIndex: number = 0;
   Character: ReturnType<typeof initializeCharacter>;

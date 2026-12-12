@@ -205,6 +205,25 @@ export interface CommonEngine<TokenType, Metadata> {
   [Symbol.iterator](): Iterator<Token<TokenType, Metadata>>;
 }
 
+/**
+ * Asynchronous counterpart of {@link CommonEngine} for engines that pull from
+ * an async source. Mirrors the synchronous contract with async iterators
+ * instead of sync ones, and without `reset()`: an async source cannot be
+ * rewound, and committed input is discarded to keep memory bounded. Only
+ * {@link StreamEngine} implements this interface — the synchronous engines
+ * satisfy {@link CommonEngine}, and their plain (non-`Promise`) methods are
+ * not assignable to the signatures here.
+ */
+export interface AsyncCommonEngine<TokenType, Metadata> {
+  hasNextToken(): Promise<boolean>;
+  getNextToken(): Promise<Token<TokenType, Metadata>>;
+  tryGetNextToken(): Promise<TokenResult<TokenType, Metadata>>;
+  tryPeekNextToken(): Promise<TokenResult<TokenType, Metadata>>;
+  peekNextToken(): Promise<Token<TokenType, Metadata>>;
+  getAllTokens(): Promise<Token<TokenType, Metadata>[]>;
+  [Symbol.asyncIterator](): AsyncIterator<Token<TokenType, Metadata>>;
+}
+
 export type TokenResult<TokenType, Metadata> =
   | { success: true; token: Token<TokenType, Metadata> }
   | { success: false; reason: string; line: number; column: number };
